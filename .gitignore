@@ -9,3 +9,4 @@ coverage/
 *.tsbuildinfo
 npm-debug.log*
 keys/
+.tracenest/
