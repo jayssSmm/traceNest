@@ -24,6 +24,12 @@ export interface GitHubRepository {
   updated_at: string;
 }
 
+export class InvalidGitHubRepositoryUrlError extends Error {}
+
+export class PublicGitHubRepositoryNotFoundError extends Error {}
+
+export class PublicGitHubLookupError extends Error {}
+
 function requiredEnvironment(name: string): string {
   const value = process.env[name]?.trim();
   if (!value) {
@@ -62,7 +68,6 @@ export async function createGitHubAppJwt(): Promise<string> {
     .sign(key);
 }
 
-
 async function githubRequest<T>(pathName: string, jwt: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${GITHUB_API}${pathName}`, {
     ...init,
@@ -79,6 +84,80 @@ async function githubRequest<T>(pathName: string, jwt: string, init?: RequestIni
   }
 
   return (await response.json()) as T;
+}
+
+async function publicGitHubRequest<T>(pathName: string): Promise<T> {
+  const response = await fetch(`${GITHUB_API}${pathName}`, {
+    headers: {
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+    },
+  });
+
+  if (response.status === 404) {
+    throw new PublicGitHubRepositoryNotFoundError("Public GitHub repository not found");
+  }
+  if (!response.ok) {
+    throw new PublicGitHubLookupError("Unable to verify public GitHub repository");
+  }
+
+  return (await response.json()) as T;
+}
+
+export function parsePublicGitHubRepositoryUrl(value: string): { owner: string; repo: string } {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new InvalidGitHubRepositoryUrlError("Enter a valid public GitHub repository URL");
+  }
+
+  const match =
+    url.protocol === "https:" &&
+    url.hostname === "github.com" &&
+    !url.username &&
+    !url.password &&
+    !url.port &&
+    !url.search &&
+    !url.hash
+      ? /^\/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/.exec(
+          url.pathname,
+        )
+      : null;
+
+  if (!match) {
+    throw new InvalidGitHubRepositoryUrlError(
+      "Enter a public GitHub repository URL such as https://github.com/owner/repository",
+    );
+  }
+
+  return { owner: match[1], repo: match[2] };
+}
+
+export async function getPublicGitHubRepository(
+  owner: string,
+  repo: string,
+): Promise<GitHubRepository & { head_sha: string }> {
+  const repository = await publicGitHubRequest<GitHubRepository>(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+  );
+  if (repository.private) {
+    throw new PublicGitHubRepositoryNotFoundError("Public GitHub repository not found");
+  }
+
+  let branch: { sha: string };
+  try {
+    branch = await publicGitHubRequest<{ sha: string }>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(repository.default_branch)}`,
+    );
+  } catch (error) {
+    if (error instanceof PublicGitHubRepositoryNotFoundError) {
+      throw new PublicGitHubLookupError("Unable to read the repository's default branch");
+    }
+    throw error;
+  }
+
+  return { ...repository, head_sha: branch.sha };
 }
 
 export async function listGitHubInstallations(): Promise<GitHubInstallation[]> {

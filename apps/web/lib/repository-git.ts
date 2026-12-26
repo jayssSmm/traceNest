@@ -3,7 +3,6 @@ import { mkdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
-
 const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -25,20 +24,28 @@ export function publicGitUrl(owner: string, repo: string): string {
 
 // Passes auth through the environment, so the token never appears in argv
 // (or in execFile error messages) and is never written to .git/config.
-function authEnv(token: string): NodeJS.ProcessEnv {
-  if (!token) {
+function gitEnv(token?: string): NodeJS.ProcessEnv {
+  if (token !== undefined && !token) {
     throw new Error("An installation access token is required");
   }
-  const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
 
-  return {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     GIT_TERMINAL_PROMPT: "0",
     GCM_INTERACTIVE: "never",
-    GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_KEY_0: "http.https://github.com/.extraHeader",
-    GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
+    GIT_CONFIG_COUNT: token ? "1" : "0",
   };
+
+  if (token) {
+    const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+    env.GIT_CONFIG_KEY_0 = "http.https://github.com/.extraHeader";
+    env.GIT_CONFIG_VALUE_0 = `Authorization: Basic ${basic}`;
+  } else {
+    delete env.GIT_CONFIG_KEY_0;
+    delete env.GIT_CONFIG_VALUE_0;
+  }
+
+  return env;
 }
 
 async function git(args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
@@ -65,13 +72,10 @@ export async function cloneRepository(
   owner: string,
   repo: string,
   destination: string,
-  token: string,
+  token?: string,
 ): Promise<void> {
   await mkdir(path.dirname(destination), { recursive: true });
-  await git(
-    ["clone", "--depth", "1", publicGitUrl(owner, repo), destination],
-    authEnv(token),
-  );
+  await git(["clone", "--depth", "1", publicGitUrl(owner, repo), destination], gitEnv(token));
 }
 
 export async function updateRepository(
@@ -79,9 +83,9 @@ export async function updateRepository(
   repo: string,
   clonePath: string,
   sha: string,
-  token: string,
+  token?: string,
 ): Promise<void> {
   await git(["-C", clonePath, "remote", "set-url", "origin", publicGitUrl(owner, repo)]);
-  await git(["-C", clonePath, "fetch", "--depth", "1", "origin", sha], authEnv(token));
+  await git(["-C", clonePath, "fetch", "--depth", "1", "origin", sha], gitEnv(token));
   await git(["-C", clonePath, "checkout", "--force", "--detach", sha]);
 }
