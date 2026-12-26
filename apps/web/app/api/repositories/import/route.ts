@@ -65,8 +65,8 @@ export async function POST(request: Request) {
       repository: record,
       status: existing ? "updated" : "imported",
     });
-  } catch {
-    console.error("Repository import failed");
+  } catch (error){
+    console.error("Repository import failed", error);
     return Response.json({ error: "Unable to import repository" }, { status: 400 });
   }
 }

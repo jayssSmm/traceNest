@@ -3,7 +3,9 @@ import { mkdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
+
 const execFileAsync = promisify(execFile);
+const GIT_TIMEOUT_MS = 5 * 60 * 1000;
 
 async function fileExists(filePath: string): Promise<boolean> {
   try {
@@ -21,8 +23,31 @@ export function publicGitUrl(owner: string, repo: string): string {
   return `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}.git`;
 }
 
-function authArgs(token: string): string[] {
-  return ["-c", `http.extraHeader=Authorization: Bearer ${token}`];
+// Passes auth through the environment, so the token never appears in argv
+// (or in execFile error messages) and is never written to .git/config.
+function authEnv(token: string): NodeJS.ProcessEnv {
+  if (!token) {
+    throw new Error("An installation access token is required");
+  }
+  const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+
+  return {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: "0",
+    GCM_INTERACTIVE: "never",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "http.https://github.com/.extraHeader",
+    GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
+  };
+}
+
+async function git(args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
+  const { stdout } = await execFileAsync("git", args, {
+    encoding: "utf8",
+    timeout: GIT_TIMEOUT_MS,
+    env,
+  });
+  return stdout.trim();
 }
 
 export async function getCheckedOutSha(clonePath: string): Promise<string | null> {
@@ -30,10 +55,7 @@ export async function getCheckedOutSha(clonePath: string): Promise<string | null
     return null;
   }
   try {
-    const { stdout } = await execFileAsync("git", ["-C", clonePath, "rev-parse", "HEAD"], {
-      encoding: "utf8",
-    });
-    return stdout.trim();
+    return await git(["-C", clonePath, "rev-parse", "HEAD"]);
   } catch {
     return null;
   }
@@ -46,17 +68,10 @@ export async function cloneRepository(
   token: string,
 ): Promise<void> {
   await mkdir(path.dirname(destination), { recursive: true });
-  const privateUrl = publicGitUrl(owner, repo);
-
-  await execFileAsync(
-    "git",
-    [...authArgs(token), "clone", "--depth", "1", privateUrl, destination],
-    { encoding: "utf8", timeout: 5 * 60 * 1000 },
+  await git(
+    ["clone", "--depth", "1", publicGitUrl(owner, repo), destination],
+    authEnv(token),
   );
-
-  await execFileAsync("git", ["-C", destination, "remote", "set-url", "origin", privateUrl], {
-    encoding: "utf8",
-  });
 }
 
 export async function updateRepository(
@@ -66,29 +81,7 @@ export async function updateRepository(
   sha: string,
   token: string,
 ): Promise<void> {
-  const privateUrl = publicGitUrl(owner, repo);
-
-  await execFileAsync(
-    "git",
-    [
-      ...authArgs(token),
-      "-C",
-      clonePath,
-      "fetch",
-      "--depth",
-      "1",
-      "origin",
-      sha,
-    ],
-    { encoding: "utf8", timeout: 5 * 60 * 1000 },
-  );
-  await execFileAsync("git", ["-C", clonePath, "checkout", "--detach", sha], {
-    encoding: "utf8",
-  });
-  await execFileAsync("git", ["-C", clonePath, "reset", "--hard", sha], {
-    encoding: "utf8",
-  });
-  await execFileAsync("git", ["-C", clonePath, "remote", "set-url", "origin", privateUrl], {
-    encoding: "utf8",
-  });
+  await git(["-C", clonePath, "remote", "set-url", "origin", publicGitUrl(owner, repo)]);
+  await git(["-C", clonePath, "fetch", "--depth", "1", "origin", sha], authEnv(token));
+  await git(["-C", clonePath, "checkout", "--force", "--detach", sha]);
 }

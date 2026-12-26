@@ -132,10 +132,10 @@ export async function getRepository(
     `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
     token,
   );
-  const branch = await githubRequest<{ commit: { sha: string } }>(
+  const branch = await githubRequest<{ sha: string }>(
     `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(repository.default_branch)}`,
     token,
   );
 
-  return { ...repository, head_sha: branch.commit.sha };
+  return { ...repository, head_sha: branch.sha };
 }
